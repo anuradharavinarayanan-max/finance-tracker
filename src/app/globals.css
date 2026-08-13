@@ -1,0 +1,40 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap');
+:root {
+  --ink: #19231d;
+  --muted: #6f7b73;
+  --paper: #f6f7f2;
+  --surface: #ffffff;
+  --line: #e4e9e1;
+  --green: #2d694d;
+  --mint: #dff1e3;
+  --orange: #e89955;
+  --red: #c96858;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font-family: 'Manrope', sans-serif; }
+button, input { font: inherit; }
+button { cursor: pointer; }
+::selection { background: #bfe2c7; color: var(--ink); }
+
+.shell { min-height: 100vh; }
+.sidebar { background: #183b2d; color: #e9f4e9; }
+.display { font-size: clamp(2rem, 3.6vw, 3.55rem); line-height: .98; letter-spacing: -.07em; font-weight: 800; }
+.mono { font-family: 'DM Mono', monospace; }
+
+@media (max-width: 900px) {
+  .sidebar { position: static !important; width: 100% !important; }
+  .shell { display: block !important; }
+  .page { padding: 24px !important; }
+  .nav-links { display: none !important; }
+  .brand-mark { display: flex !important; }
+}
+@media (max-width: 640px) {
+  .page { padding: 18px !important; }
+  .stats { grid-template-columns: 1fr 1fr !important; }
+  .stats > :last-child { grid-column: span 2; }
+  .form-grid { grid-template-columns: 1fr !important; }
+  .summary-grid { grid-template-columns: 1fr !important; }
+  .table-head, .transaction-row { grid-template-columns: 1fr auto !important; }
+  .hide-mobile { display: none !important; }
+}
