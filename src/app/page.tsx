@@ -1,9 +1,11 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { categories, type Category } from "@/lib/categorization";
 
 type Transaction = { id: string; amount: number; bank: string; reason: string; category: Category; date: string };
+type Budget = { id: string; category: Category; month: string; amount: number };
 const categoryColors: Record<Category, string> = { Shopping: "#e89955", Investment: "#7097d3", Savings: "#73a97c", "Bills & Rent": "#c96858", "Groceries & Food": "#c8a452", Travel: "#8c76bb" };
 
 function formatAmount(amount: number) {
@@ -29,11 +31,17 @@ function Icon({ name }: { name: "grid" | "arrow" | "chart" | "settings" | "plus"
 }
 
 export default function Home() {
+  const router = useRouter();
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [amount, setAmount] = useState("");
   const [bank, setBank] = useState("");
   const [reason, setReason] = useState("");
+  const [spentAt, setSpentAt] = useState(new Date().toISOString().slice(0, 10));
   const [search, setSearch] = useState("");
+  const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [budgets, setBudgets] = useState<Budget[]>([]);
+  const [budgetCategory, setBudgetCategory] = useState<Category>("Shopping");
+  const [budgetAmount, setBudgetAmount] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -42,35 +50,52 @@ export default function Home() {
   useEffect(() => {
     fetch("/api/transactions")
       .then(async (response) => {
+        if (response.status === 401) { router.replace("/login"); return []; }
         if (!response.ok) throw new Error("Unable to load transactions.");
         return response.json() as Promise<Transaction[]>;
       })
       .then(setTransactions)
       .catch((loadError: Error) => setError(loadError.message))
       .finally(() => setLoading(false));
-  }, []);
+  }, [router]);
 
+  useEffect(() => {
+    fetch(`/api/budgets?month=${selectedMonth}`)
+      .then(async (response) => {
+        if (!response.ok) return [];
+        return response.json() as Promise<Budget[]>;
+      })
+      .then(setBudgets)
+      .catch(() => setBudgets([]));
+  }, [selectedMonth]);
+
+  const monthTransactions = useMemo(() => transactions.filter((item) => item.date.slice(0, 7) === selectedMonth), [transactions, selectedMonth]);
   const totals = useMemo(() => {
-    const total = transactions.reduce((sum, item) => sum + item.amount, 0);
-    const invested = transactions.filter((item) => item.category === "Investment" || item.category === "Savings").reduce((sum, item) => sum + item.amount, 0);
-    return { total, invested, count: transactions.length };
-  }, [transactions]);
+    const total = monthTransactions.reduce((sum, item) => sum + item.amount, 0);
+    const invested = monthTransactions.filter((item) => item.category === "Investment" || item.category === "Savings").reduce((sum, item) => sum + item.amount, 0);
+    return { total, invested, count: monthTransactions.length };
+  }, [monthTransactions]);
 
-  const breakdown = useMemo(() => categories.map((name) => ({ name, color: categoryColors[name], total: transactions.filter((item) => item.category === name).reduce((sum, item) => sum + item.amount, 0) })).filter((item) => item.total > 0), [transactions]);
+  const breakdown = useMemo(() => categories.map((name) => ({ name, color: categoryColors[name], total: monthTransactions.filter((item) => item.category === name).reduce((sum, item) => sum + item.amount, 0), budget: budgets.find((budget) => budget.category === name)?.amount ?? 0 })).filter((item) => item.total > 0 || item.budget > 0), [monthTransactions, budgets]);
   const largestCategory = useMemo(() => [...breakdown].sort((a, b) => b.total - a.total)[0]?.name ?? "—", [breakdown]);
-  const filtered = transactions.filter((item) => `${item.bank} ${item.reason} ${item.category}`.toLowerCase().includes(search.toLowerCase()));
+  const filtered = monthTransactions.filter((item) => `${item.bank} ${item.reason} ${item.category}`.toLowerCase().includes(search.toLowerCase()));
+  const pieStops = useMemo(() => {
+    const total = breakdown.reduce((sum, item) => sum + item.total, 0);
+    let cursor = 0;
+    return breakdown.map((item) => { const start = cursor; cursor += total ? (item.total / total) * 360 : 0; return `${item.color} ${start}deg ${cursor}deg`; }).join(", ");
+  }, [breakdown]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
     setSaving(true);
     try {
-      const response = await fetch("/api/transactions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ amount, bank, reason }) });
+      const response = await fetch("/api/transactions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ amount, bank, reason, spentAt }) });
       const result = await response.json() as Transaction | { error: string };
       if (!response.ok) throw new Error("error" in result ? result.error : "Unable to save the transaction.");
       const transaction = result as Transaction;
       setTransactions((current) => [transaction, ...current]);
-      setAmount(""); setBank(""); setReason("");
+      setAmount(""); setBank(""); setReason(""); setSpentAt(new Date().toISOString().slice(0, 10));
       setNotice(`Added to ${transaction.category}`);
       window.setTimeout(() => setNotice(""), 2800);
     } catch (saveError) {
@@ -78,6 +103,15 @@ export default function Home() {
     } finally {
       setSaving(false);
     }
+  }
+
+  async function saveBudget(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const response = await fetch("/api/budgets", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category: budgetCategory, month: selectedMonth, amount: budgetAmount }) });
+    if (!response.ok) { setError("Unable to save budget."); return; }
+    const saved = await response.json() as Budget;
+    setBudgets((current) => [...current.filter((budget) => budget.category !== saved.category), saved]);
+    setBudgetAmount(""); setNotice(`${saved.category} budget saved`);
   }
 
   return <div className="shell" style={{ display: "grid", gridTemplateColumns: "248px 1fr" }}>
@@ -88,13 +122,15 @@ export default function Home() {
     </aside>
 
     <main className="page" style={{ maxWidth: 1440, width: "100%", margin: "0 auto", padding: "42px 5vw 80px" }}>
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 48, gap: 20 }}><div><p className="mono" style={{ color: "var(--green)", fontSize: 11, letterSpacing: ".12em", margin: "0 0 14px" }}>WEDNESDAY, 18 JUNE 2025</p><h1 className="display" style={{ margin: 0 }}>Good morning, Anu<span style={{ color: "var(--orange)" }}>.</span></h1><p style={{ color: "var(--muted)", fontSize: 14, margin: "15px 0 0" }}>Here&apos;s your financial picture at a glance.</p></div><button aria-label="Add a transaction" onClick={() => document.getElementById("amount")?.focus()} style={{ flexShrink: 0, border: 0, borderRadius: 8, background: "var(--green)", color: "white", display: "flex", gap: 8, alignItems: "center", padding: "12px 17px", fontSize: 13, fontWeight: 700 }}><Icon name="plus" /> Add spend</button></header>
+      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 48, gap: 20 }}><div><p className="mono" style={{ color: "var(--green)", fontSize: 11, letterSpacing: ".12em", margin: "0 0 14px" }}>MONTHLY VIEW · {selectedMonth} <input aria-label="Select month" type="month" value={selectedMonth} onChange={(event) => setSelectedMonth(event.target.value)} style={{ border: "1px solid var(--line)", borderRadius: 6, padding: "4px 7px", color: "var(--green)", background: "white", fontSize: 10 }} /></p><h1 className="display" style={{ margin: 0 }}>Good morning, Anu<span style={{ color: "var(--orange)" }}>.</span></h1><p style={{ color: "var(--muted)", fontSize: 14, margin: "15px 0 0" }}>Here&apos;s your financial picture at a glance.</p></div><button aria-label="Add a transaction" onClick={() => document.getElementById("amount")?.focus()} style={{ flexShrink: 0, border: 0, borderRadius: 8, background: "var(--green)", color: "white", display: "flex", gap: 8, alignItems: "center", padding: "12px 17px", fontSize: 13, fontWeight: 700 }}><Icon name="plus" /> Add spend</button></header>
       {error && <p role="alert" style={{ color: "var(--red)", background: "#fff0ed", border: "1px solid #f2c9c1", borderRadius: 8, padding: "11px 14px", fontSize: 12, margin: "-24px 0 24px" }}>{error} Check that PostgreSQL is running and DATABASE_URL is configured.</p>}
 
       <section className="stats" style={{ display: "grid", gridTemplateColumns: "1.25fr 1fr 1fr", gap: 12, marginBottom: 36 }}><div style={{ padding: 24, borderRadius: 12, background: "var(--green)", color: "white", minHeight: 150 }}><p className="mono" style={{ opacity: .7, fontSize: 10, letterSpacing: ".1em", margin: 0 }}>TOTAL SPEND · JUNE</p><div style={{ fontSize: 34, letterSpacing: "-.06em", fontWeight: 800, marginTop: 25 }}>₹{formatAmount(totals.total)}</div><p style={{ fontSize: 11, opacity: .7, margin: "7px 0 0" }}>across {totals.count} transactions</p></div><div style={{ padding: 24, borderRadius: 12, background: "#e8f1e5", minHeight: 150 }}><p className="mono" style={{ color: "var(--muted)", fontSize: 10, letterSpacing: ".1em", margin: 0 }}>SAVED & INVESTED</p><div style={{ fontSize: 30, letterSpacing: "-.06em", fontWeight: 800, marginTop: 25 }}>₹{formatAmount(totals.invested)}</div><p style={{ color: "var(--green)", fontSize: 11, margin: "7px 0 0" }}>building your future</p></div><div style={{ padding: 24, borderRadius: 12, background: "#f3e9dc", minHeight: 150 }}><p className="mono" style={{ color: "var(--muted)", fontSize: 10, letterSpacing: ".1em", margin: 0 }}>LARGEST CATEGORY</p><div style={{ fontSize: 24, letterSpacing: "-.05em", fontWeight: 800, marginTop: 27 }}>{largestCategory}</div><p style={{ color: "#a16c3d", fontSize: 11, margin: "9px 0 0" }}>this month</p></div></section>
 
-      <section className="summary-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1.35fr", gap: 40, marginBottom: 42 }}><div><div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 20 }}><h2 style={{ fontSize: 17, letterSpacing: "-.04em", margin: 0 }}>Where your money goes</h2><span className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>BY CATEGORY</span></div><div style={{ background: "white", border: "1px solid var(--line)", borderRadius: 12, padding: 22 }}>{breakdown.map((item) => <div key={item.name} style={{ marginBottom: 18 }}><div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 8 }}><span style={{ display: "flex", alignItems: "center", gap: 8 }}><i style={{ width: 8, height: 8, borderRadius: "50%", background: item.color }} />{item.name}</span><span className="mono" style={{ color: "var(--muted)", fontSize: 11 }}>₹{formatAmount(item.total)}</span></div><div style={{ height: 5, background: "#edf0ea", borderRadius: 5 }}><div style={{ width: `${Math.max((item.total / totals.total) * 100, 4)}%`, height: "100%", borderRadius: 5, background: item.color }} /></div></div>)}</div></div>
-        <div><div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 20 }}><h2 style={{ fontSize: 17, letterSpacing: "-.04em", margin: 0 }}>Add a transaction</h2><span className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>AUTO-CATEGORISED</span></div><form onSubmit={submit} style={{ background: "white", border: "1px solid var(--line)", borderRadius: 12, padding: 22 }}><div className="form-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 13 }}><label style={{ fontSize: 11, color: "var(--muted)" }}>Amount<input id="amount" required type="number" min="1" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="₹ 0" style={inputStyle} /></label><label style={{ fontSize: 11, color: "var(--muted)" }}>Bank name<input required value={bank} onChange={(e) => setBank(e.target.value)} placeholder="e.g. HDFC Bank" style={inputStyle} /></label></div><label style={{ display: "block", fontSize: 11, color: "var(--muted)", marginTop: 15 }}>Reason for spending<input required value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. dinner with friends" style={inputStyle} /></label><div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, marginTop: 18 }}><span style={{ fontSize: 11, color: "var(--muted)" }}>We&apos;ll categorise it for you.</span><button type="submit" disabled={saving} style={{ border: 0, borderRadius: 7, background: saving ? "#d7c1ad" : "#e89955", color: "#402511", padding: "10px 15px", fontWeight: 800, fontSize: 12 }}>{saving ? "Saving…" : "Save transaction"}</button></div>{notice && <p role="status" style={{ color: "var(--green)", fontSize: 12, margin: "14px 0 0", fontWeight: 700 }}>{notice} ✓</p>}</form></div></section>
+      <section className="summary-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 40, marginBottom: 42 }}><div><div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 20 }}><h2 style={{ fontSize: 17, letterSpacing: "-.04em", margin: 0 }}>Monthly picture</h2><span className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>{selectedMonth}</span></div><div style={{ background: "white", border: "1px solid var(--line)", borderRadius: 12, padding: 24, display: "flex", alignItems: "center", gap: 24 }}><div aria-label="Spending by category pie chart" role="img" style={{ width: 150, height: 150, borderRadius: "50%", background: pieStops ? `conic-gradient(${pieStops})` : "#edf0ea", position: "relative", flexShrink: 0 }}><div style={{ position: "absolute", inset: 37, borderRadius: "50%", background: "white", display: "grid", placeItems: "center", textAlign: "center" }}><span><strong style={{ display: "block", fontSize: 18 }}>₹{formatAmount(totals.total)}</strong><small style={{ color: "var(--muted)", fontSize: 9 }}>spent</small></span></div></div><div style={{ display: "grid", gap: 10 }}>{breakdown.slice(0, 6).map((item) => <span key={item.name} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11 }}><i style={{ width: 8, height: 8, borderRadius: "50%", background: item.color }} />{item.name}<span className="mono" style={{ marginLeft: "auto", color: "var(--muted)", fontSize: 10 }}>₹{formatAmount(item.total)}</span></span>)}</div></div></div><div><div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 20 }}><h2 style={{ fontSize: 17, letterSpacing: "-.04em", margin: 0 }}>Set category budget</h2><span className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>PER MONTH</span></div><form onSubmit={saveBudget} style={{ background: "white", border: "1px solid var(--line)", borderRadius: 12, padding: 22 }}><label style={{ display: "block", fontSize: 11, color: "var(--muted)" }}>Category<select value={budgetCategory} onChange={(event) => setBudgetCategory(event.target.value as Category)} style={inputStyle}>{categories.map((category) => <option key={category}>{category}</option>)}</select></label><label style={{ display: "block", fontSize: 11, color: "var(--muted)", marginTop: 14 }}>Budget amount<input required type="number" min="0" value={budgetAmount} onChange={(event) => setBudgetAmount(event.target.value)} placeholder="₹ 0" style={inputStyle} /></label><button type="submit" style={{ border: 0, borderRadius: 7, background: "var(--green)", color: "white", padding: "10px 15px", fontWeight: 800, fontSize: 12, marginTop: 16 }}>Save budget for {selectedMonth}</button></form></div></section>
+
+      <section className="summary-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1.35fr", gap: 40, marginBottom: 42 }}><div><div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 20 }}><h2 style={{ fontSize: 17, letterSpacing: "-.04em", margin: 0 }}>Where your money goes</h2><span className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>BY CATEGORY</span></div><div style={{ background: "white", border: "1px solid var(--line)", borderRadius: 12, padding: 22 }}>{breakdown.map((item) => <div key={item.name} style={{ marginBottom: 18 }}><div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 8 }}><span style={{ display: "flex", alignItems: "center", gap: 8 }}><i style={{ width: 8, height: 8, borderRadius: "50%", background: item.color }} />{item.name}</span><span className="mono" style={{ color: "var(--muted)", fontSize: 11 }}>₹{formatAmount(item.total)}</span></div><div style={{ height: 5, background: "#edf0ea", borderRadius: 5 }}><div style={{ width: `${Math.max((item.total / totals.total) * 100, 4)}%`, height: "100%", borderRadius: 5, background: item.color }} /></div>{item.budget > 0 && <p style={{ color: item.total > item.budget ? "var(--red)" : item.name === "Investment" || item.name === "Savings" ? "var(--muted)" : "var(--green)", fontSize: 10, margin: "7px 0 0", fontWeight: 700 }}>{item.total > item.budget ? `Over budget by ₹${formatAmount(item.total - item.budget)}` : item.name === "Investment" || item.name === "Savings" ? `Budget: ₹${formatAmount(item.budget)}` : `Nice work — ₹${formatAmount(item.budget - item.total)} left`}</p>}</div>)}</div></div>
+        <div><div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 20 }}><h2 style={{ fontSize: 17, letterSpacing: "-.04em", margin: 0 }}>Add a transaction</h2><span className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>AUTO-CATEGORISED</span></div><form onSubmit={submit} style={{ background: "white", border: "1px solid var(--line)", borderRadius: 12, padding: 22 }}><div className="form-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 13 }}><label style={{ fontSize: 11, color: "var(--muted)" }}>Amount<input id="amount" required type="number" min="1" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="₹ 0" style={inputStyle} /></label><label style={{ fontSize: 11, color: "var(--muted)" }}>Bank name<input required value={bank} onChange={(e) => setBank(e.target.value)} placeholder="e.g. HDFC Bank" style={inputStyle} /></label></div><label style={{ display: "block", fontSize: 11, color: "var(--muted)", marginTop: 15 }}>Reason for spending<input required value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. dinner with friends" style={inputStyle} /></label><label style={{ display: "block", fontSize: 11, color: "var(--muted)", marginTop: 15 }}>Date of spend<input required type="date" value={spentAt} onChange={(event) => setSpentAt(event.target.value)} style={inputStyle} /></label><div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, marginTop: 18 }}><span style={{ fontSize: 11, color: "var(--muted)" }}>We&apos;ll categorise it for you.</span><button type="submit" disabled={saving} style={{ border: 0, borderRadius: 7, background: saving ? "#d7c1ad" : "#e89955", color: "#402511", padding: "10px 15px", fontWeight: 800, fontSize: 12 }}>{saving ? "Saving…" : "Save transaction"}</button></div>{notice && <p role="status" style={{ color: "var(--green)", fontSize: 12, margin: "14px 0 0", fontWeight: 700 }}>{notice} ✓</p>}</form></div></section>
 
       <section><div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}><div><h2 style={{ fontSize: 17, letterSpacing: "-.04em", margin: 0 }}>Recent transactions</h2><p style={{ fontSize: 12, color: "var(--muted)", margin: "6px 0 0" }}>Your latest spending activity</p></div><label style={{ position: "relative" }}><span className="hide-mobile" style={{ position: "absolute", left: 12, top: 10, color: "var(--muted)" }}><Icon name="search" /></span><input aria-label="Search transactions" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search" style={{ ...inputStyle, margin: 0, width: 165, paddingLeft: 39, background: "transparent" }} /></label></div><div style={{ background: "white", border: "1px solid var(--line)", borderRadius: 12, overflow: "hidden" }}><div className="table-head" style={{ display: "grid", gridTemplateColumns: "1.7fr 1fr 1fr 35px", padding: "12px 20px", background: "#fafbf8", borderBottom: "1px solid var(--line)", color: "var(--muted)", fontSize: 10, letterSpacing: ".08em" }}><span>DESCRIPTION</span><span className="hide-mobile">CATEGORY</span><span>AMOUNT</span><span /></div>{filtered.map((item) => <div className="transaction-row" key={item.id} style={{ display: "grid", gridTemplateColumns: "1.7fr 1fr 1fr 35px", alignItems: "center", padding: "16px 20px", borderBottom: "1px solid var(--line)", fontSize: 12 }}><div><div style={{ fontWeight: 700 }}>{item.reason}</div><div style={{ color: "var(--muted)", fontSize: 11, marginTop: 4 }}>{item.bank} · {formatDate(item.date)}</div></div><div className="hide-mobile"><span style={{ background: `${categoryColors[item.category]}22`, color: "var(--ink)", borderRadius: 20, padding: "5px 9px", fontSize: 10 }}>{item.category}</span></div><div className="mono" style={{ fontSize: 12, fontWeight: 500 }}>₹{formatAmount(item.amount)}</div><button aria-label={`More options for ${item.reason}`} style={{ border: 0, background: "transparent", color: "var(--muted)" }}><Icon name="dots" /></button></div>)}{filtered.length === 0 && <p style={{ padding: 28, textAlign: "center", color: "var(--muted)", fontSize: 13 }}>No transactions found.</p>}</div></section>
     </main>
