@@ -7,13 +7,15 @@ datasource db {
 }
 
 model User {
-  id           String          @id @default(cuid())
-  mobile       String          @unique
-  name         String
-  createdAt    DateTime        @default(now())
-  transactions Transaction[]
-  budgets      Budget[]
-  sessions     Session[]
+  id            String          @id @default(cuid())
+  mobile        String          @unique
+  name          String
+  createdAt     DateTime        @default(now())
+  transactions  Transaction[]
+  budgets       Budget[]
+  sessions      Session[]
+  categoryRules       CategoryRule[]
+  recurringTransactions RecurringTransaction[]
 }
 
 model OtpChallenge {
@@ -42,18 +44,44 @@ model Session {
 }
 
 model Transaction {
-  id        String   @id @default(cuid())
-  amount    Int
-  bank      String
-  reason    String
-  category  String
-  spentAt   DateTime @default(now())
-  createdAt DateTime @default(now())
-  userId    String?
-  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id              String   @id @default(cuid())
+  amount          Int
+  bank            String
+  reason          String
+  category        String
+  type            String   @default("EXPENSE")
+  spentAt         DateTime @default(now())
+  recurrence      String   @default("NONE")
+  recurrenceUntil       DateTime?
+  occurrenceKey         String?  @unique
+  createdAt              DateTime @default(now())
+  userId                String?
+  user                  User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  recurringTransactionId String?
+  recurringTransaction  RecurringTransaction? @relation(fields: [recurringTransactionId], references: [id], onDelete: SetNull)
 
   @@index([userId, spentAt])
   @@index([userId, category])
+  @@index([userId, type])
+}
+
+model RecurringTransaction {
+  id          String   @id @default(cuid())
+  amount      Int
+  bank        String
+  reason      String
+  category    String
+  type        String   @default("EXPENSE")
+  frequency   String
+  nextRunAt   DateTime
+  endAt       DateTime?
+  active      Boolean  @default(true)
+  userId      String
+  createdAt   DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
+
+  @@index([userId, active, nextRunAt])
 }
 
 model Budget {
@@ -68,4 +96,16 @@ model Budget {
 
   @@unique([userId, category, month])
   @@index([userId, month])
+}
+
+model CategoryRule {
+  id        String   @id @default(cuid())
+  phrase    String
+  category  String
+  userId    String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, phrase])
+  @@index([userId, category])
 }

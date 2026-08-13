@@ -44,8 +44,10 @@ function includesWord(text: string, word: string) {
   return new RegExp(`(^|\\s)${word.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}(?=\\s|$)`, "i").test(text);
 }
 
-export function detectCategory(reason: string, bank = ""): Category {
+export function detectCategory(reason: string, bank = "", customRules: { phrase: string; category: Category }[] = []): Category {
   const text = normalize(`${reason} ${bank}`);
+  const customMatch = customRules.find((rule) => text.includes(normalize(rule.phrase)));
+  if (customMatch) return customMatch.category;
   const scores = new Map<Category, number>(categories.map((category) => [category, 0]));
 
   for (const category of categories) {
